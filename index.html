@@ -94,7 +94,7 @@ const $ = id => document.getElementById(id)
 const PARTS = 1 | 2 | 4 | 8 | 16   // Knüppel, Sperren, Lage, Zustand, GPS; siehe engine/core/src/link/live.rs
 const PIECE = 20                   // so viele Bytes passen immer in ein Bluetooth-Paket
 // Dienste, über die Flight Controller und Funkmodule serielle Daten durchreichen
-const SERVICES = [0xabf0, 0x00ff, 0x1000, 0xffe0, '6e400001-b5a3-f393-e0a9-e50e24dcca9e']
+const SERVICES = [...['abf0', '00ff', '1000', 'ffe0'].map(n => `0000${n}-0000-1000-8000-00805f9b34fb`), '6e400001-b5a3-f393-e0a9-e50e24dcca9e']
 
 let kern, device, wire
 const began = performance.now()
@@ -102,6 +102,10 @@ const began = performance.now()
 function note(text) {
   $('log').textContent += `${((performance.now() - began) / 1000).toFixed(2)} s  ${text}\n`
 }
+
+/** Bluefy meldet Fehler auch als bloßen Text oder als Objekt ohne Namen. */
+const why = e => typeof e === 'string' ? e : e?.message || [e?.name, e?.code, JSON.stringify(e)].filter(Boolean).join(' ')
+const cancelled = e => e?.name === 'NotFoundError' || /cancel/i.test(why(e))
 
 function say(text, bad = false) {
   $('state').textContent = text
@@ -166,9 +170,45 @@ async function load() {
   kern = (await WebAssembly.instantiate(raw)).instance.exports
 }
 
+/** Lässt in der Liste des Browsers wählen. Lehnt er die Liste der Drohnen ab, geht es ohne Vorauswahl. */
+async function pick(any) {
+  const all = { acceptAllDevices: true, optionalServices: SERVICES }
+  const drones = { filters: [{ namePrefix: 'SpeedyBee' }, ...SERVICES.map(s => ({ services: [s] }))], optionalServices: SERVICES }
+  for (const [name, options] of [...(any ? [] : [['nur Drohnen', drones]]), ['alle Geräte', all], ['alle Geräte, ohne Dienste', { acceptAllDevices: true }]]) {
+    const start = performance.now()
+    try {
+      return await navigator.bluetooth.requestDevice(options)
+    } catch (e) {
+      note(`Liste (${name}) nach ${Math.round(performance.now() - start)} ms: ${why(e)}`)
+      // Nach mehr als einer Sekunde war die Liste offen und wurde geschlossen
+      if (cancelled(e) || performance.now() - start > 1000) throw e
+      if (!options.optionalServices) throw e
+    }
+  }
+}
+
+/** Alle Dienste; kann der Browser sie nicht aufzählen, werden die bekannten einzeln gesucht. */
+async function services(server) {
+  try {
+    const all = await server.getPrimaryServices()
+    if (all?.length) return all
+  } catch (e) {
+    note(`Dienste aufzählen: ${why(e)}`)
+  }
+  const found = []
+  for (const uuid of SERVICES) {
+    try {
+      found.push(await server.getPrimaryService(uuid))
+    } catch (e) {
+      note(`Dienst ${uuid.slice(4, 8)}: ${why(e)}`)
+    }
+  }
+  return found
+}
+
 /** Sucht in den Diensten den Kanal zum Senden und den zum Empfangen. */
 async function open(server) {
-  for (const service of await server.getPrimaryServices()) {
+  for (const service of await services(server)) {
     const all = await service.getCharacteristics()
     const kinds = c => ['read', 'write', 'writeWithoutResponse', 'notify', 'indicate'].filter(k => c.properties[k])
     for (const c of all) note(`${service.uuid.slice(4, 8)} / ${c.uuid.slice(4, 8)}: ${kinds(c).join(', ')}`)
@@ -190,9 +230,8 @@ async function connect(any) {
     if (!navigator.bluetooth) throw new Error('Dieser Browser kann kein Bluetooth. Öffne die Seite auf dem iPhone in der App Bluefy, sonst in Chrome.')
     if (!kern) await load()
     say('Drohne in der Liste antippen …')
-    device = await navigator.bluetooth.requestDevice(any
-      ? { acceptAllDevices: true, optionalServices: SERVICES }
-      : { filters: [{ namePrefix: 'SpeedyBee' }, ...SERVICES.map(s => ({ services: [s] }))], optionalServices: SERVICES })
+    if (navigator.bluetooth.getAvailability) note(`Bluetooth bereit: ${await Promise.race([navigator.bluetooth.getAvailability().catch(why), new Promise(done => setTimeout(done, 1000, 'keine Antwort'))])}`)
+    device = await pick(any)
     note(`Gerät: ${device.name}`)
     say(`Verbinde mit ${device.name || 'dem Gerät'} …`)
     device.addEventListener('gattserverdisconnected', () => wire?.cut(), { once: true })
@@ -204,8 +243,8 @@ async function connect(any) {
     $('board').textContent = [board.name, board.board, board.firmware].filter(Boolean).join(' · ')
     await watch(board.variant === 'INAV')
   } catch (e) {
-    note(`${e.name}: ${e.message}`)
-    say(e.name === 'NotFoundError' ? 'Keine Drohne ausgewählt.' : e.message, e.name !== 'NotFoundError')
+    note(`Abbruch: ${why(e)}`)
+    say(cancelled(e) ? 'Keine Drohne ausgewählt.' : why(e), !cancelled(e))
   } finally {
     if (device?.gatt?.connected) device.gatt.disconnect()
     wire = null
@@ -225,7 +264,7 @@ async function watch(inav) {
     } catch (e) {
       if (wire.gone && wire.wanted) return say('Getrennt.')
       if (wire.gone || ++missed === 3) throw e
-      note(e.message)
+      note(why(e))
       continue
     }
     if ($('live').hidden) {
@@ -284,7 +323,7 @@ $('copy').addEventListener('click', async () => {
     $('copy').textContent = 'Kopieren ging nicht, bitte ein Bildschirmfoto machen'
   }
 })
-note(`${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
+note(`Seite 2, ${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
 
 </script>
 </body>
