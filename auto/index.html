@@ -114,6 +114,7 @@ td button.changed { font-weight: 700; color: var(--accent); }
 .styles small { display: block; font-weight: 400; }
 .styles [aria-pressed=true] { outline: 2px solid var(--accent); }
 .scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.94rem; }
+.reviewing > :not(h2.first, #auto-review) { display: none; }
 #flights-result { white-space: pre-line; }
 #which { margin-top: 18px; }
 #entries li { padding: 10px 0; border-bottom: 1px solid var(--line); }
@@ -187,6 +188,7 @@ nav svg { display: block; width: 26px; height: 26px; margin: 0 auto 2px; fill: n
   <div id="flights-tab" hidden>
     <h2 class="first">Auto-Modus</h2>
     <p>Fliegen, Flug holen, bestätigen. Die App verbessert Schritt für Schritt, wie die Drohne dem Knüppel folgt.</p>
+    <div id="auto-review"></div>
     <div id="auto"></div>
     <div id="virtual" hidden>
       <h2>Virtuell fliegen</h2>
@@ -2225,6 +2227,9 @@ const why = e => typeof e === 'string' ? e : e?.message || [e?.name, e?.code, JS
 const short = ({ uuid }) => uuid.length > 8 ? uuid.slice(4, 8) : uuid      // Bluefy nennt nur den kurzen Teil
 const cancelled = e => e?.name === 'NotFoundError' || /cancel/i.test(why(e))
 
+let place = 'settings'            // Bereich, in dem die Liste der Änderungen steht: 'settings' oder beim Auto-Modus 'flights-tab'
+const reviewing = () => !$('review').hidden && !$(place).hidden
+
 /** Zeigt einen der Bereiche. */
 function go(tab) {
   for (const name of ['drone', 'flights-tab', 'odds', 'settings', 'journal']) $(name).hidden = name !== tab
@@ -2241,7 +2246,7 @@ function offer() {
   $('reading-hint').hidden = !wire
   $('stick').disabled = !!job
   $('stick').textContent = job ? 'Drohne ist beschäftigt …' : wire ? 'Drohne als USB-Stick starten' : 'Erst mit der Drohne verbinden'
-  if (!$('review').hidden && !$('settings').hidden) openReview()
+  if (reviewing()) openReview()
   if (!$('flights-tab').hidden) showAuto()
 }
 
@@ -2545,19 +2550,20 @@ document.addEventListener('visibilitychange', () => { if (wire) note(document.hi
 $('connect').addEventListener('click', () => connect(false))
 $('any').addEventListener('click', () => connect(true))
 $('stop').addEventListener('click', () => { if (wire) { wire.wanted = 'Getrennt.'; device.gatt.disconnect(); wire.cut() } })
-$('read').addEventListener('click', () => {
+function startReading() {
   if (!wire) return go('drone')
   job = readSettings
   offer()
-})
+}
+$('read').addEventListener('click', startReading)
 $('copy').addEventListener('click', () => copy($('copy'), $('log').textContent))
 for (const button of document.querySelectorAll('nav button')) button.addEventListener('click', () => {
   go(button.dataset.tab)
-  if (button.dataset.tab === 'settings' && found) showPages()
+  if (['settings', 'flights-tab'].includes(button.dataset.tab) && found) showPages()
   if (button.dataset.tab === 'flights-tab') showAuto()
 })
 offer()
-note(`Seite 14, ${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
+note(`Seite 15, ${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
 // Gelesene Einstellungen zeigen: Auffälliges, Bereiche, Suche. Erklärungen und Aufteilung stammen aus dem PC-Programm.
 const PAGES = {
   PID: 'Wie kräftig sie auf Abweichungen reagiert', Filter: 'Halten Vibrationen von den Motoren fern', Rates: 'Wie schnell sie auf die Knüppel dreht',
@@ -2636,6 +2642,7 @@ function keep(result, from) {
 /** Einer von drei Inhalten des Bereichs Einstellungen. */
 function view(name) {
   for (const one of ['overview', 'page', 'review']) $(one).hidden = one !== name
+  $('flights-tab').classList.toggle('reviewing', name === 'review' && place === 'flights-tab')
   if (!$('settings').hidden) $('fetch').hidden = name !== 'overview'
 }
 
@@ -2794,7 +2801,7 @@ function editor(i) {
 
 function showPending() {
   const many = wishes.size
-  $('pending').hidden = !many || !$('review').hidden && !$('settings').hidden
+  $('pending').hidden = !many || reviewing()
   $('pending').textContent = many === 1 ? '1 Änderung ansehen' : `${many} Änderungen ansehen`
   document.body.classList.toggle('waiting', !$('pending').hidden)
   for (const mark of document.querySelectorAll('[data-wish]')) mark.textContent = wishes.has(mark.dataset.wish) ? `vorgemerkt: ${wishes.get(mark.dataset.wish).after}` : ''
@@ -2803,10 +2810,18 @@ function showPending() {
 const request = () => hand(JSON.stringify({ diff: found.diff, dump: found.dump, wanted: [...wishes.values()] }))
 const plan = () => JSON.parse(text(...words(kern.plan(...request()), 2)))
 
-function openReview() {
-  go('settings')
+/** Die Liste zum Prüfen. Sie öffnet sich dort, wo man gerade ist, damit der Auto-Modus nicht in die Einstellungen springt. */
+function openReview(where = place) {
+  if (where !== place) {
+    place = where
+    const auto = place === 'flights-tab'
+    auto ? $('auto-review').append($('result'), $('review')) : ($('title').after($('result')), $('settings').append($('review')))
+    $('later').hidden = auto
+    $('discard').textContent = auto ? 'Zurück, nichts übernehmen' : 'Alle Änderungen verwerfen'
+  }
   view('review')
-  $('title').textContent = 'Änderungen prüfen'
+  go(place)
+  if (place === 'settings') $('title').textContent = 'Änderungen prüfen'
   $('result').hidden = true
   $('list').replaceChildren(...[...wishes.values()].map(w => {
     const drop = row('button', 'Weglassen')
@@ -2869,9 +2884,10 @@ function tell(message, bad = false) {
   $('result').hidden = false
   $('result').classList.toggle('bad', bad)
   showJournal()
+  if (!$('flights-tab').hidden) showAuto()
 }
 
-$('pending').addEventListener('click', openReview)
+$('pending').addEventListener('click', () => openReview($('flights-tab').hidden ? 'settings' : 'flights-tab'))
 $('discard').addEventListener('click', () => { wishes.clear(); showPages() })
 $('later').addEventListener('click', () => showPages())
 $('write').addEventListener('click', () => {
@@ -3179,7 +3195,7 @@ const changeList = changes => row('ul', ...changes.map(c => row('li', `${titleOf
 function propose(changes) {
   wishes.clear()
   for (const c of changes) wishes.set(keyOf(c), { section: c.section, name: c.name, before: c.before, after: c.after, title: titleOf(c) })
-  openReview()
+  openReview('flights-tab')
 }
 
 let safe = false
@@ -3227,8 +3243,10 @@ function showAuto() {
   const show = (...children) => $('auto').replaceChildren(...children)
   if (!kern) return
   const state = uid && of('states', uid)[0]
+  const reader = press(!wire ? 'Zur Drohne' : job ? 'Drohne ist beschäftigt …' : 'Einstellungen lesen', startReading)
+  reader.disabled = !!wire && !!job
   if (!state || found?.board.uid !== uid) return show(panel(row('p', wire ? 'Lies zuerst einmal die Einstellungen dieser Drohne.' : 'Verbinde zuerst deine Drohne und lies ihre Einstellungen.'),
-    press(wire ? 'Zu den Einstellungen' : 'Zur Drohne', () => go(wire ? 'settings' : 'drone'))))
+    reader))
   if (!found.odd_checked) return show(panel(row('p', 'Für diese Firmware gibt es den Auto-Modus am Handy noch nicht.')))
   const mine = droneOf(uid)
   const begin = () => { put('drones', { ...droneOf(uid), start: of('states', uid)[0].id, answers: [], goal: null }); dream = null; showAuto() }
@@ -3375,6 +3393,7 @@ async function evaluate(file) {
 function tellFlights(message, bad = false) {
   $('flights-result').textContent = message
   $('flights-result').hidden = !message
+  $('result').hidden = true                         // die Meldung vom letzten Schreiben ist damit überholt
   $('flights-result').classList.toggle('bad', bad)
 }
 
