@@ -182,8 +182,9 @@ nav svg { display: block; width: 26px; height: 26px; margin: 0 auto 2px; fill: n
         <button id="stick" class="plain"></button></li>
       <li>Flug auswählen: oben oder unter „Durchsuchen“ das Laufwerk der Drohne öffnen. Die Flüge enden auf BFL oder BBL und liegen oft im Ordner LOGS. Das iPhone kopiert ihn dann von der Drohne und zeigt dabei nichts an, bei großen Flügen kann das Minuten dauern.
         <label id="pick-log" class="button">Flug auswählen<input id="log-files" type="file" multiple></label></li>
+      <li>Danach Kabel und Akku abziehen, den Akku wieder anstecken und neu verbinden. Erst dann startet die Drohne wieder normal.</li>
     </ol>
-    <p class="hint">Trenne danach Akku und Kabel, dann startet die Drohne wieder normal. Lass sie nicht länger an als nötig, der Videosender wird ohne Fahrtwind heiß.</p>
+    <p class="hint">Lass die Drohne nicht länger an als nötig, der Videosender wird ohne Fahrtwind heiß.</p>
     <p id="flights-result" class="result" role="status" hidden></p>
     <h2 id="flights-title" hidden>Ausgewertete Flüge</h2>
     <ul id="flights"></ul>
@@ -2529,7 +2530,7 @@ for (const button of document.querySelectorAll('nav button')) button.addEventLis
   if (button.dataset.tab === 'flights-tab') showAuto()
 })
 offer()
-note(`Seite 9, ${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
+note(`Seite 10, ${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
 // Gelesene Einstellungen zeigen: Auffälliges, Bereiche, Suche. Erklärungen und Aufteilung stammen aus dem PC-Programm.
 const PAGES = {
   PID: 'Wie kräftig sie auf Abweichungen reagiert', Filter: 'Halten Vibrationen von den Motoren fern', Rates: 'Wie schnell sie auf die Knüppel dreht',
@@ -3076,6 +3077,28 @@ const past = uid => ({
   answers: droneOf(uid).answers,
 })
 
+/** Zählt dieser Flug für den Auto-Modus? Das sagt der Rechenkern, gefragt mit diesem einen Flug. */
+function counts(flight, start, known) {
+  const plan = ask({ ask: 'auto', start, hidden: [], goal: null, ...known, flights: [flight] })
+  if (plan.axes.some(a => a.flights)) return 'ja'
+  return plan.text.includes('zu wenig Bewegung') ? 'bewegung' : 'einstellungen'
+}
+const COUNTS = {
+  ja: 'Zählt für den Auto-Modus.',
+  bewegung: 'Zählt nicht für den Auto-Modus: zu wenig Bewegung zum Messen, oder im Log fehlt der Sollwert (Setpoint).',
+  einstellungen: 'Zählt nicht für den Auto-Modus: geflogen mit anderen Einstellungen, als jetzt auf der Drohne sind.',
+}
+
+const startOf = (mine, known) => known.backups.find(b => b.id === mine.start) ?? known.backups.at(-1)
+
+/** Satz für die Liste der Flüge; leer, solange der Auto-Modus für die Drohne aus ist. */
+function countsText(flight) {
+  const mine = flight.uid && droneOf(flight.uid)
+  if (!kern || !mine?.start || !of('states', flight.uid).length) return ''
+  const known = past(flight.uid)
+  return known.flights.some(f => f.id === flight.id) ? COUNTS[counts(flight, startOf(mine, known), known)] : ''
+}
+
 const panel = (...children) => Object.assign(row('div', ...children), { className: 'panel' })
 function press(label, run, plainLook = false) {
   const button = row('button', label)
@@ -3128,14 +3151,18 @@ function showAuto() {
       row('li', 'Eine geänderte Drohne kann anders fliegen, und Motoren können heiß werden. Flieg nach jedem Schritt erst 30 Sekunden vorsichtig, lande und fühl die Motoren.')), agree, unlock))
   }
   const known = past(uid)
-  const start = known.backups.find(b => b.id === mine.start) ?? known.backups.at(-1)
+  const start = startOf(mine, known)
   const plan = ask({ ask: 'auto', start, hidden: [], goal: null, ...known })
   const { last } = ask({ ask: 'change', ...known })
+  // Frisch geholt und trotzdem nicht gezählt: sagen, woran es liegt
+  const fresh = known.flights.filter(f => f.imported_at > known.backups[0].taken_at)
+  const other = plan.phase === 'fliegen' ? fresh.filter(f => counts(f, start, known) === 'einstellungen').length : 0
   const worse = () => {
     put('drones', { ...droneOf(uid), answers: [...mine.answers, { before_id: last.before_id, after_id: last.after_id, answer: 'schlechter' }] })
     showAuto()
   }
   show(panel(row('strong', plan.title), row('p', plan.text),
+    ...(other ? [row('p', `${other === 1 ? '1 geholter Flug zählt' : `${other} geholte Flüge zählen`} nicht: Geflogen wurde mit anderen Einstellungen, als jetzt auf der Drohne sind. Nimm Flüge mit den jetzigen Einstellungen oder flieg neu.`)] : []),
     ...plan.checks.flatMap(c => [row('strong', c.title), row('ul', ...c.checks.map(x => row('li', x)))]),
     ...(plan.phase === 'fliegen' && plan.moved ? [row('p', 'Zuerst 30 Sekunden vorsichtig fliegen, landen und die Motoren fühlen.')] : []),
     ...(plan.proposal.length ? [row('ul', ...plan.proposal.map(c => row('li', `${titleOf(c)}: ${c.before} → ${c.after}`))),
@@ -3152,6 +3179,7 @@ function showAuto() {
 // Flüge per USB-Kabel: Die Drohne startet auf Klick als USB-Stick, das iPhone zeigt sie in seiner Dateiauswahl, ausgewertet wird hier auf dem Handy.
 const MOST_MB = 120                      // darüber ist es der ganze Speicher am Stück, das sprengt den Browser
 const STICK = 'Die Drohne ist jetzt ein USB-Stick. Tippe auf „Flug auswählen“.'
+const AGAIN = 'Flug gelesen. Zieh jetzt Kabel und Akku ab, steck den Akku wieder an und verbinde neu.'
 
 /** Läuft über `job`, also nur, wenn die Drohne nicht scharf ist. */
 async function asStick() {
@@ -3178,10 +3206,10 @@ function showFlight(flight) {
   const { summary, diagnosis } = flight.report, seconds = Math.floor(summary.duration_s)
   const drone = of('states', flight.uid)[0]?.board
   const facts = [dated(flight.start), flight.craft, `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')} Minuten`,
-    summary.vbat_min != null && `Akku mindestens ${decimal(summary.vbat_min, 1, 'V')}`, flight.uid ? drone && `zählt für ${nameOf(drone)}` : 'keiner Drohne zugeordnet']
-  const { findings, not_determinable } = diagnosis
+    summary.vbat_min != null && `Akku mindestens ${decimal(summary.vbat_min, 1, 'V')}`, flight.uid ? drone && `gehört zu ${nameOf(drone)}` : 'keiner Drohne zugeordnet']
+  const { findings, not_determinable } = diagnosis, counted = countsText(flight)
   const remove = press('Flug entfernen', () => { drop('flights', flight.id); showFlights(); showAuto() }, true)
-  return row('li', row('strong', flight.name), row('small', facts.filter(Boolean).join(' · ')),
+  return row('li', row('strong', flight.name), row('small', facts.filter(Boolean).join(' · ')), ...(counted ? [row('p', counted)] : []),
     ...(findings.length ? findings.map(showFinding) : [row('p', 'Nichts Auffälliges gefunden.')]),
     row('details', row('summary', 'Mehr'), ...not_determinable.map(hint), remove))
 }
@@ -3276,6 +3304,7 @@ $('log-files').addEventListener('change', async () => {
   $('log-files').value = ''
   const flights = n => `${n} ${n === 1 ? 'Flug' : 'Flüge'}`
   tellFlights([sum.added && `${flights(sum.added)} ausgewertet.`, sum.known && `${flights(sum.known)} schon bekannt.`, ...errors].filter(Boolean).join('\n'), !!errors.length)
+  if (!wire && sum.added + sum.known) say(AGAIN)
   showFlights()
   showAuto()
   if (files.length) (errors.length ? $('flights-result') : $('auto')).scrollIntoView({ block: 'center' })
