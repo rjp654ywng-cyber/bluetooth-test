@@ -2530,7 +2530,7 @@ for (const button of document.querySelectorAll('nav button')) button.addEventLis
   if (button.dataset.tab === 'flights-tab') showAuto()
 })
 offer()
-note(`Seite 10, ${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
+note(`Seite 11, ${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
 // Gelesene Einstellungen zeigen: Auffälliges, Bereiche, Suche. Erklärungen und Aufteilung stammen aus dem PC-Programm.
 const PAGES = {
   PID: 'Wie kräftig sie auf Abweichungen reagiert', Filter: 'Halten Vibrationen von den Motoren fern', Rates: 'Wie schnell sie auf die Knüppel dreht',
@@ -3077,26 +3077,36 @@ const past = uid => ({
   answers: droneOf(uid).answers,
 })
 
-/** Zählt dieser Flug für den Auto-Modus? Das sagt der Rechenkern, gefragt mit diesem einen Flug. */
+const SHORT = { p: 'P', d: 'D', f: 'Feedforward', d_min: 'D-Min', d_max: 'D-Max' }
+const LOGGED = { f: 'ff_weight', d_min: 'd_min', d_max: 'd_max' }
+
+/** Je Achse, ob dieser Flug für den Auto-Modus zählt. Das sagt der Rechenkern, gefragt mit diesem einen Flug; hier kommt nur der Grund dazu. */
 function counts(flight, start, known) {
   const plan = ask({ ask: 'auto', start, hidden: [], goal: null, ...known, flights: [flight] })
-  if (plan.axes.some(a => a.flights)) return 'ja'
-  return plan.text.includes('zu wenig Bewegung') ? 'bewegung' : 'einstellungen'
+  const now = plan.rounds.at(-1)?.axes ?? []
+  return plan.axes.map(({ axis, flights }, i) => {
+    if (flights) return { axis, counts: true, why: '' }
+    const pid = flight.config.PID, place = (name, at) => pid[name]?.split(',')[at]?.trim()
+    const other = Object.entries(now[i]?.values ?? {}).flatMap(([name, value]) => {
+      const family = name.replace(/_(roll|pitch|yaw)$/, '')
+      const flown = LOGGED[family] ? place(LOGGED[family], i) : place(`${axis.toLowerCase()}PID`, family === 'p' ? 0 : 2)
+      return flown === undefined || Number(flown) === value ? [] : [`${SHORT[family] ?? name} war ${flown}, jetzt ${value}`]
+    })
+    return { axis, counts: false, other: other.length > 0, why: other.join(', ') || 'zu wenig Bewegung zum Messen' }
+  })
 }
-const COUNTS = {
-  ja: 'Zählt für den Auto-Modus.',
-  bewegung: 'Zählt nicht für den Auto-Modus: zu wenig Bewegung zum Messen, oder im Log fehlt der Sollwert (Setpoint).',
-  einstellungen: 'Zählt nicht für den Auto-Modus: geflogen mit anderen Einstellungen, als jetzt auf der Drohne sind.',
-}
+const reasons = list => list.map(a => `${a.axis}: ${a.why}`).join(' · ')
 
 const startOf = (mine, known) => known.backups.find(b => b.id === mine.start) ?? known.backups.at(-1)
 
-/** Satz für die Liste der Flüge; leer, solange der Auto-Modus für die Drohne aus ist. */
+/** Für die Liste der Flüge; leer, solange der Auto-Modus für die Drohne aus ist. */
 function countsText(flight) {
   const mine = flight.uid && droneOf(flight.uid)
-  if (!kern || !mine?.start || !of('states', flight.uid).length) return ''
+  if (!kern || !mine?.start || !of('states', flight.uid).length) return []
   const known = past(flight.uid)
-  return known.flights.some(f => f.id === flight.id) ? COUNTS[counts(flight, startOf(mine, known), known)] : ''
+  if (!known.flights.some(f => f.id === flight.id)) return []
+  const list = counts(flight, startOf(mine, known), known), yes = list.filter(a => a.counts), no = list.filter(a => !a.counts)
+  return [yes.length ? `Zählt für den Auto-Modus bei ${yes.map(a => a.axis).join(' und ')}.` : 'Zählt nicht für den Auto-Modus.', ...(no.length ? [`Nicht gezählt: ${reasons(no)}`] : [])]
 }
 
 const panel = (...children) => Object.assign(row('div', ...children), { className: 'panel' })
@@ -3108,13 +3118,13 @@ function press(label, run, plainLook = false) {
 }
 
 /** Überschießen als Wort und als Stelle auf dem Balken, dieselben Grenzen wie im PC-Programm. */
-function axisRow({ axis, peak, kind }) {
+function axisRow({ axis, peak, kind, flights }) {
   const felt = peak == null ? null : feel((peak - 1) * 100)
   const mark = Object.assign(row('i'), { className: felt?.mark ?? '' })
   if (felt) mark.style.left = `${felt.at}%`
   const bar = Object.assign(row('div', ...(felt ? [mark] : [])), { className: 'follow' })
   bar.setAttribute('aria-hidden', 'true')
-  return row('div', row('p', row('strong', axis), ` ${felt ? felt.word : 'noch nicht gemessen'} `, row('small', `(${NOTES[kind] ?? kind})`)), bar)
+  return row('div', row('p', row('strong', axis), ` ${felt ? felt.word : 'noch nicht gemessen'} `, row('small', `(${kind === 'fliegen' && flights ? `${flights} ${flights === 1 ? 'Flug' : 'Flüge'} gezählt, braucht noch mehr` : NOTES[kind] ?? kind})`)), bar)
 }
 
 const titleOf = c => helpFor(c.name)?.title ?? c.name
@@ -3154,15 +3164,17 @@ function showAuto() {
   const start = startOf(mine, known)
   const plan = ask({ ask: 'auto', start, hidden: [], goal: null, ...known })
   const { last } = ask({ ask: 'change', ...known })
+  // Der Kern nennt nur die Achse, der am meisten fehlt; das sähe aus, als zählte gar nichts
+  const said = plan.text.replace(/^Gezählt (?:ist|sind) \d+ von (\d+) Flügen\./, (_, need) => `Gebraucht werden ${need} Flüge je Achse. Gezählt: ${plan.axes.map(a => `${a.axis} ${a.flights}`).join(', ')}.`)
   // Frisch geholt und trotzdem nicht gezählt: sagen, woran es liegt
-  const fresh = known.flights.filter(f => f.imported_at > known.backups[0].taken_at)
-  const other = plan.phase === 'fliegen' ? fresh.filter(f => counts(f, start, known) === 'einstellungen').length : 0
+  const newest = plan.phase === 'fliegen' && known.flights.filter(f => f.imported_at > known.backups[0].taken_at).sort((a, b) => b.start.localeCompare(a.start))[0]
+  const other = newest ? counts(newest, start, known).filter(a => a.other) : []
   const worse = () => {
     put('drones', { ...droneOf(uid), answers: [...mine.answers, { before_id: last.before_id, after_id: last.after_id, answer: 'schlechter' }] })
     showAuto()
   }
-  show(panel(row('strong', plan.title), row('p', plan.text),
-    ...(other ? [row('p', `${other === 1 ? '1 geholter Flug zählt' : `${other} geholte Flüge zählen`} nicht: Geflogen wurde mit anderen Einstellungen, als jetzt auf der Drohne sind. Nimm Flüge mit den jetzigen Einstellungen oder flieg neu.`)] : []),
+  show(panel(row('strong', plan.title), row('p', said),
+    ...(other.length ? [row('p', `Dein neuester Flug (${newest.name}) wurde mit anderen Werten geflogen, als jetzt auf der Drohne sind. ${reasons(other)}. Dafür brauchst du neue Flüge.`)] : []),
     ...plan.checks.flatMap(c => [row('strong', c.title), row('ul', ...c.checks.map(x => row('li', x)))]),
     ...(plan.phase === 'fliegen' && plan.moved ? [row('p', 'Zuerst 30 Sekunden vorsichtig fliegen, landen und die Motoren fühlen.')] : []),
     ...(plan.proposal.length ? [row('ul', ...plan.proposal.map(c => row('li', `${titleOf(c)}: ${c.before} → ${c.after}`))),
@@ -3209,7 +3221,7 @@ function showFlight(flight) {
     summary.vbat_min != null && `Akku mindestens ${decimal(summary.vbat_min, 1, 'V')}`, flight.uid ? drone && `gehört zu ${nameOf(drone)}` : 'keiner Drohne zugeordnet']
   const { findings, not_determinable } = diagnosis, counted = countsText(flight)
   const remove = press('Flug entfernen', () => { drop('flights', flight.id); showFlights(); showAuto() }, true)
-  return row('li', row('strong', flight.name), row('small', facts.filter(Boolean).join(' · ')), ...(counted ? [row('p', counted)] : []),
+  return row('li', row('strong', flight.name), row('small', facts.filter(Boolean).join(' · ')), ...counted.map(line => row('p', line)),
     ...(findings.length ? findings.map(showFinding) : [row('p', 'Nichts Auffälliges gefunden.')]),
     row('details', row('summary', 'Mehr'), ...not_determinable.map(hint), remove))
 }
