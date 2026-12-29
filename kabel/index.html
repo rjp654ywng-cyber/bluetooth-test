@@ -168,8 +168,8 @@ nav svg { display: block; width: 26px; height: 26px; margin: 0 auto 2px; fill: n
       <li>Drohne mit einem USB-C-Kabel ans Handy stecken, das auch Daten überträgt.</li>
       <li>Hier als USB-Stick starten. Die Bluetooth-Verbindung endet dabei, an den Einstellungen ändert sich nichts.
         <button id="stick" class="plain"></button></li>
-      <li>Flug auswählen: oben oder unter „Durchsuchen“ das Laufwerk der Drohne öffnen. Die Flüge enden auf BFL oder BBL und liegen oft im Ordner LOGS.
-        <label id="pick-log" class="button">Flug auswählen<input id="log-files" type="file" multiple></label></li>
+      <li>Flug auswählen: oben oder unter „Durchsuchen“ das Laufwerk der Drohne öffnen. Die Flüge enden auf BFL oder BBL und liegen oft im Ordner LOGS. Tippe einen Flug nur einmal an. Das iPhone kopiert ihn dann von der Drohne und zeigt dabei nichts an, bei großen Flügen kann das Minuten dauern.
+        <label id="pick-log" class="button">Flug auswählen<input id="log-files" type="file"></label></li>
     </ol>
     <p id="flights-result" class="result" role="status" hidden></p>
     <ul id="flights"></ul>
@@ -2469,7 +2469,7 @@ for (const button of document.querySelectorAll('nav button')) button.addEventLis
   if (button.dataset.tab === 'settings' && found) showPages()
 })
 offer()
-note(`Seite 8, ${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
+note(`Seite 8b, ${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
 // Gelesene Einstellungen zeigen: Auffälliges, Bereiche, Suche. Erklärungen und Aufteilung stammen aus dem PC-Programm.
 const PAGES = {
   PID: 'Wie kräftig sie auf Abweichungen reagiert', Filter: 'Halten Vibrationen von den Motoren fern', Rates: 'Wie schnell sie auf die Knüppel dreht',
