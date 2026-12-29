@@ -108,6 +108,11 @@ td button.changed { font-weight: 700; color: var(--accent); }
 .check input { flex: none; width: 24px; min-height: 24px; accent-color: var(--accent); }
 .follow { position: relative; height: 10px; margin: 6px 0 12px; border-radius: 5px; background: linear-gradient(90deg, var(--line) 33%, var(--ok) 33% 67%, var(--line) 67%); }
 .follow i { position: absolute; top: -4px; width: 6px; height: 18px; margin-left: -3px; border-radius: 3px; background: var(--text); outline: 2px solid var(--page); }
+#wish input[type=range] { display: block; width: 100%; margin: 10px 0 4px; accent-color: var(--accent); }
+.styles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 12px 0; }
+.styles button { margin: 0; text-align: left; }
+.styles small { display: block; font-weight: 400; }
+.styles [aria-pressed=true] { outline: 2px solid var(--accent); }
 .scale { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.94rem; }
 #flights-result { white-space: pre-line; }
 #which { margin-top: 18px; }
@@ -2530,7 +2535,7 @@ for (const button of document.querySelectorAll('nav button')) button.addEventLis
   if (button.dataset.tab === 'flights-tab') showAuto()
 })
 offer()
-note(`Seite 12, ${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
+note(`Seite 13, ${navigator.userAgent}, Bluetooth ${navigator.bluetooth ? 'ja' : 'nein'}, sicher ${isSecureContext ? 'ja' : 'nein'}`)
 // Gelesene Einstellungen zeigen: Auffälliges, Bereiche, Suche. Erklärungen und Aufteilung stammen aus dem PC-Programm.
 const PAGES = {
   PID: 'Wie kräftig sie auf Abweichungen reagiert', Filter: 'Halten Vibrationen von den Motoren fern', Rates: 'Wie schnell sie auf die Knüppel dreht',
@@ -3059,6 +3064,18 @@ function keepState({ diff, dump, missing, board }) {
 }
 // Auto-Modus: fliegen, Flug holen, Vorschlag bestätigen, wieder fliegen. Gerechnet wird im Rechenkern (engine/core/src/tune), hier wird nur
 // gefragt und angezeigt. Geschrieben wird über dieselbe Liste wie jede andere Änderung.
+const GOALS = [
+  { title: 'Ausgewogen', help: 'Sauber eingestellt, ohne Schwerpunkt.', goal: { follow: 0, calm: 0 } },
+  { title: 'Freestyle', help: 'Etwas lebhafter, damit Flips und Rolls direkt kommen.', goal: { follow: 1, calm: 0 } },
+  { title: 'Rennen', help: 'So direkt wie möglich.', goal: { follow: 2, calm: 0 } },
+  { title: 'Cinematic', help: 'Sanfte Bewegungen, ruhig in der Luft.', goal: { follow: -1, calm: 1 } },
+  { title: 'Einsteiger', help: 'Sanfter am Knüppel, Motoren bleiben eher kühl.', goal: { follow: -1, calm: -1 } },
+], BARS = [
+  { key: 'follow', title: 'Wie sie dem Knüppel folgt', low: 'sanft', high: 'lebhaft', words: ['sehr sanft', 'etwas sanfter', 'Mitte', 'etwas lebhafter', 'sehr lebhaft'],
+    help: 'Verstellt Feedforward. Der Unterschied ist klein, meist etwa eine Tausendstelsekunde. Viel mehr ändert die Rate-Kurve.' },
+  { key: 'calm', title: 'Motoren', low: 'kühl', high: 'ruhig in der Luft', words: ['so kühl wie möglich', 'etwas kühler', 'Mitte', 'etwas ruhiger', 'so ruhig wie möglich'],
+    help: 'Verstellt D. Mehr D fängt Wackler besser ab, macht die Motoren aber wärmer. Weniger D schont sie, dafür schwingt sie eher nach.' },
+], REACHED = { mitte: '', offen: 'unterwegs', erreicht: 'erreicht', grenze: 'weiter geht es nicht', fehlt: 'geht hier nicht', gesperrt: 'gesperrt' }      // aus frontend/src/AutoGoal.tsx
 const NOTES = { gut: 'bleibt so', knapp: 'bleibt so', fliegen: 'braucht noch Flüge', schritt: 'wird verbessert', zurück: 'geht zurück', ende: 'bester gemessener Stand' }
 
 /** Die Drohne, um die es geht: die verbundene, sonst die zuletzt gelesene. */
@@ -3109,7 +3126,7 @@ function countsText(flight) {
   const known = past(flight.uid)
   if (!known.flights.some(f => f.id === flight.id)) return []
   const list = counts(flight, startOf(mine, known), known), yes = list.filter(a => a.counts), no = list.filter(a => !a.counts)
-  return [yes.length ? `Zählt für den Auto-Modus bei ${yes.map(a => a.axis).join(' und ')}.` : 'Zählt nicht für den Auto-Modus.', ...(no.length ? [`Nicht gezählt: ${reasons(no)}`] : [])]
+  return [yes.length ? `Zählt für den Auto-Modus bei ${yes.map(a => a.axis).join(', ').replace(/, (\w+)$/, ' und $1')}.` : 'Zählt nicht für den Auto-Modus.', ...(no.length ? [`Nicht gezählt: ${reasons(no)}`] : [])]
 }
 
 const panel = (...children) => Object.assign(row('div', ...children), { className: 'panel' })
@@ -3131,6 +3148,7 @@ function axisRow({ axis, peak, kind, flights }) {
 }
 
 const titleOf = c => helpFor(c.name)?.title ?? c.name
+const changeList = changes => row('ul', ...changes.map(c => row('li', `${titleOf(c)}: ${c.before} → ${c.after}`)))
 
 /** Der Vorschlag kommt auf die Liste der Änderungen; dort wird er geprüft und erst mit einem weiteren Klick geschrieben. */
 function propose(changes) {
@@ -3140,6 +3158,44 @@ function propose(changes) {
 }
 
 let safe = false
+let dream = null               // Wunsch, der noch nicht übernommen ist
+
+/** Wohin der Auto-Modus einstellen soll. Gespeichert wird nur der Wunsch, jeder Schritt dorthin wird einzeln bestätigt. */
+function wishPanel(uid, reached) {
+  const saved = droneOf(uid).goal, shown = dream ?? saved ?? { follow: 0, calm: 0 }
+  const same = (a, b) => !!a && !!b && a.follow === b.follow && a.calm === b.calm
+  const open = !!dream && !same(dream, saved)
+  const pick = goal => { dream = goal; showAuto() }
+  const styles = GOALS.map(g => {
+    const button = press(g.title, () => pick(g.goal), true)
+    button.append(row('small', g.help))
+    button.setAttribute('aria-pressed', same(dream ?? saved, g.goal))
+    return button
+  })
+  const bars = BARS.map(b => {
+    const level = shown[b.key], now = !open && reached?.[b.key]
+    const word = row('span', ` ${b.words[level + 2]}`)
+    const slider = Object.assign(document.createElement('input'), { type: 'range', min: -2, max: 2, step: 1, value: level })
+    slider.setAttribute('aria-valuetext', b.words[level + 2])
+    slider.addEventListener('input', () => { word.textContent = ` ${b.words[Number(slider.value) + 2]}`; slider.setAttribute('aria-valuetext', b.words[Number(slider.value) + 2]) })
+    slider.addEventListener('change', () => pick({ ...shown, [b.key]: Number(slider.value) }))
+    return row('div', row('label', row('strong', `${b.title}:`), word, ...(now && REACHED[now.state] ? [row('small', ` (${REACHED[now.state]})`)] : []), slider),
+      Object.assign(row('p', row('span', b.low), row('span', b.high)), { className: 'scale' }), hint(b.help), ...(now?.text ? [row('p', now.text)] : []))
+  })
+  const out = row('details', row('summary', `Dein Wunsch: ${GOALS.find(g => same(g.goal, saved ?? { follow: 0, calm: 0 }))?.title ?? 'eigene Einstellung'}`),
+    hint('Such dir einen Flugstil aus oder schieb die Balken selbst. Die App stellt zuerst sauber ein und geht dann in kleinen Schritten zu deinem Wunsch.'),
+    Object.assign(row('div', ...styles), { className: 'styles' }), ...bars,
+    ...(open ? [press('Wunsch übernehmen', () => { put('drones', { ...droneOf(uid), goal: dream }); dream = null; showAuto() }),
+      press('Zurück', () => pick(null), true), hint('Auf der Drohne ändert sich dadurch noch nichts.')] : []))
+  out.id = 'wish'
+  out.open = !!dream || !!$('wish')?.open
+  return out
+}
+
+/** Was bisher verstellt und danach gemessen wurde, neueste zuerst. */
+const roundsPanel = rounds => row('details', row('summary', `Bisherige Schritte (${rounds.length - 1})`), row('ul', ...rounds.toReversed().map(r => row('li', row('strong', dated(r.at)),
+  ...r.axes.map(a => row('p', `${a.axis}: ${a.peak == null ? 'noch nicht gemessen' : feel((a.peak - 1) * 100).word} `,
+    row('small', Object.entries(a.values).filter(([, v]) => v).map(([name, v]) => `${SHORT[name.replace(/_(roll|pitch|yaw)$/, '')] ?? name} ${v}`).join(', '))))))))
 
 function showAuto() {
   const drone = current(), uid = drone?.uid
@@ -3150,7 +3206,7 @@ function showAuto() {
     press(wire ? 'Zu den Einstellungen' : 'Zur Drohne', () => go(wire ? 'settings' : 'drone'))))
   if (!found.odd_checked) return show(panel(row('p', 'Für diese Firmware gibt es den Auto-Modus am Handy noch nicht.')))
   const mine = droneOf(uid)
-  const begin = () => { put('drones', { ...droneOf(uid), start: of('states', uid)[0].id, answers: [] }); showAuto() }
+  const begin = () => { put('drones', { ...droneOf(uid), start: of('states', uid)[0].id, answers: [], goal: null }); dream = null; showAuto() }
   if (!mine.start) {
     const box = Object.assign(document.createElement('input'), { type: 'checkbox', checked: safe })
     const unlock = press('Auto-Modus freischalten', begin)
@@ -3158,14 +3214,14 @@ function showAuto() {
     box.addEventListener('change', () => { safe = box.checked; unlock.disabled = !safe })
     const agree = Object.assign(row('label', box, ' Verstanden. Ich prüfe die Drohne nach jeder Änderung selbst.'), { className: 'check' })
     return show(panel(row('strong', `Für ${nameOf(drone)} freischalten`), row('ul',
-      row('li', 'Verstellt werden P, D und Feedforward für Roll, Pitch und Yaw, etwa 10 % je Schritt, am Ende bei Bedarf 5 %.'),
-      row('li', 'Vom jetzigen Stand entfernt sich die App nie weiter als 30 %, bei D höchstens 20 % nach oben.'),
+      row('li', 'Verstellt werden P, D und Feedforward für Roll, Pitch und Yaw, etwa 10 % je Schritt, am Ende bei Bedarf 5 %. Ist alles fertig und die Vibration niedrig, bietet die App auch die Filter an.'),
+      row('li', 'Vom jetzigen Stand entfernt sich die App nie weiter als 30 %, bei D und den Filtern höchstens 20 % nach oben.'),
       row('li', 'Jede Änderung bestätigst du selbst. Zurück geht immer.'),
       row('li', 'Eine geänderte Drohne kann anders fliegen, und Motoren können heiß werden. Flieg nach jedem Schritt erst 30 Sekunden vorsichtig, lande und fühl die Motoren.')), agree, unlock))
   }
   const known = past(uid)
   const start = startOf(mine, known)
-  const plan = ask({ ask: 'auto', start, hidden: [], goal: null, ...known })
+  const plan = ask({ ask: 'auto', start, hidden: [], goal: mine.goal ?? null, ...known })
   const { last } = ask({ ask: 'change', ...known })
   // Der Kern nennt nur die Achse, der am meisten fehlt; das sähe aus, als zählte gar nichts
   const said = plan.text.replace(/^Gezählt (?:ist|sind) \d+ von (\d+) Flügen\./, (_, need) => `Gebraucht werden ${need} Flüge je Achse. Gezählt: ${plan.axes.map(a => `${a.axis} ${a.flights}`).join(', ')}.`)
@@ -3180,16 +3236,18 @@ function showAuto() {
     ...(other.length ? [row('p', `Dein neuester Flug (${newest.name}) passt nicht zum jetzigen Stand der Drohne. ${reasons(other)}. Dafür brauchst du neue Flüge.`)] : []),
     ...plan.checks.flatMap(c => [row('strong', c.title), row('ul', ...c.checks.map(x => row('li', x)))]),
     ...(plan.phase === 'fliegen' && plan.moved ? [row('p', 'Zuerst 30 Sekunden vorsichtig fliegen, landen und die Motoren fühlen.')] : []),
-    ...(plan.proposal.length ? [row('ul', ...plan.proposal.map(c => row('li', `${titleOf(c)}: ${c.before} → ${c.after}`))),
+    ...(plan.proposal.length ? [changeList(plan.proposal),
       press(plan.phase === 'reparieren' ? 'Stand vom Anfang prüfen und zurückholen' : 'Ansehen und übernehmen', () => propose(plan.proposal)),
       hint('Ohne deinen Klick wird nichts geschrieben. Magst du den Vorschlag nicht, lass ihn einfach stehen.')] : []),
     ...(plan.moved && last && !last.answer && plan.phase !== 'reparieren' ? [hint('Fliegt sie schlechter, oder war ein Motor heiß?'), press('Letzten Schritt zurücknehmen', worse, true)] : [])),
   ...(plan.axes.length ? [row('h2', 'So folgt sie dem Knüppel'), ...plan.axes.map(axisRow), Object.assign(row('p', row('span', 'träge'), row('span', 'passt'), row('span', 'wippt nach')), { className: 'scale' })] : []),
-  ...(plan.extra ? [hint('Die Filter lassen sich auch noch verbessern. Das bietet bisher nur das PC-Programm an.')] : []),
+  ...(plan.extra ? [panel(row('strong', plan.extra.title), row('p', plan.extra.text), changeList(plan.extra.proposal), press('Filter ansehen und übernehmen', () => propose(plan.extra.proposal)))] : []),
+  wishPanel(uid, plan.goal),
+  ...(plan.rounds.length > 1 ? [roundsPanel(plan.rounds)] : []),
   row('details', row('summary', 'Von vorn beginnen oder ausschalten'),
-    row('p', 'Von vorn heißt: Der jetzige Stand der Drohne ist der neue Anfang. Die Einstellungen auf der Drohne bleiben dabei, wie sie sind.'),
+    row('p', 'Von vorn heißt: Der jetzige Stand der Drohne ist der neue Anfang, und dein Wunsch steht wieder auf Mitte. Die Einstellungen auf der Drohne bleiben dabei, wie sie sind.'),
     press('Jetzt von vorn beginnen', begin, true),
-    press('Auto-Modus ausschalten', () => { safe = false; put('drones', { ...droneOf(uid), start: null, answers: [] }); showAuto() }, true)))
+    press('Auto-Modus ausschalten', () => { safe = false; put('drones', { ...droneOf(uid), start: null, answers: [], goal: null }); showAuto() }, true)))
 }
 // Flüge per USB-Kabel: Die Drohne startet auf Klick als USB-Stick, das iPhone zeigt sie in seiner Dateiauswahl, ausgewertet wird hier auf dem Handy.
 const MOST_MB = 120                      // darüber ist es der ganze Speicher am Stück, das sprengt den Browser
